@@ -9,7 +9,7 @@
 ## Foundational decisions
 
 - **Rust with zero external crates.** CLI parsing, JSON, a TOML subset, and
-  glob are hand-rolled: the release binary stays ≈506 KB and builds anywhere —
+  glob are hand-rolled: the release binary stays ≈0.5 MB and builds anywhere —
   including rootless containers with no C toolchain (the first dev
   environment had no system `cc`; the host-specific linker workaround stays
   out of the repo, see `.gitignore`).
@@ -17,17 +17,18 @@
   workload's IR level (Triton / MLIR / SYCL / WebGPU / ONNX-RT); the launcher
   only abstracts the *claim* (`ACCEL_*` contract).
 - **Direct injection by default, CDI opt-in.** Plain `--device` + `-e` works
-  on any Docker version; `--device cdi:accel.local/gpu=gpu0` (Docker ≥ 25) is
-  for fleet tooling that wants vendor-neutral specs.
+  on any Docker version; `--device accel.local/gpu=gpu0` (Docker ≥ 28.2) is for
+  fleet tooling that wants vendor-neutral specs.
 - **Toolkit-free attach.** Numbered `/dev/nvidia*` + control nodes, driver
-  libs bind-mounted read-only and mirrored into `/usr/lib/x86_64-linux-gnu`
-  for cross-distro loader paths, host `nvidia-smi` mounted in. `--gpus all`
-  is a last resort (WSL-like hosts) with a toolkit-presence check and a
-  clear remediation error.
+  libs bind-mounted read-only and mirrored into the host multiarch dir
+  for cross-distro loader paths, host `nvidia-smi` mounted in. No `--gpus all`
+  fallback: if the driver works but no device nodes are visible, accelrun
+  errors with a remediation hint (a faulty/restricted environment — the
+  toolkit path is not used, by design).
 - **Selection policy.** Highest bandwidth among backends meeting the
   budget; graceful degradation (a real GPU beats CPU even when short on
-  VRAM); `--unified` doubles the score of unified-memory backends.
-- **`--mem` is a hint, not a cap.** No hard VRAM capping without MIG —
+  VRAM); `--accel-unified` doubles the score of unified-memory backends.
+- **`--accel-mem` is a hint, not a cap.** No hard VRAM capping without MIG —
   `ACCEL_MEM_BYTES` is the app-level contract. Alpine/musl unsupported for
   NVIDIA userspace (host driver binaries are glibc).
 - **Fault model.** FMEA-style registry: ProbeFalseNegative, UnifiedHostOOM,
@@ -39,6 +40,14 @@
 - **Docker build path** for hosts without Rust; release profile (`lto`,
   `strip`, `codegen-units=1`) keeps the binary tiny; `Cargo.lock` committed
   for reproducible builds.
+- **`docker run` wrapper + `--accel-*` namespace.** `accelrun run` consumes
+  only its own `--accel-*` flags (`--accel-mem`, `--accel-unified`,
+  `--accel-backend`, `--accel-strict`, `--accel-cdi`, `--accel-dry-run`) and
+  forwards every other argument to `docker run` verbatim, prepending the
+  accelerator injection before the positional image. The old dedicated flags
+  (`--mem`, `--image`, `--volume`, `--name`, ...) were dropped in favour of
+  passthrough — `--mem` → `--accel-mem` — so accelrun wraps `docker run`
+  rather than competing with it (see docs/docker-wrapper.md).
 
 Bug-driven evolution before the first full pass: docker rejects JEDEC
 `--memory` suffixes (pass raw bytes); CPU fallback outranking GPU (prefer
@@ -60,7 +69,7 @@ smoke test reached PASS once in its life, it was hiding its own bugs.
    injected → in-container `nvidia-smi`: "No devices were found".
 2. **Cross-distro libpath.** Identity bind of `/usr/lib64` is invisible to
    the Debian-family loader → `dlopen("libcuda.so.1")` failed. Fix: mirror
-   driver libs into `/usr/lib/x86_64-linux-gnu`.
+   driver libs into the host multiarch dir.
 3. **Smoke-test context.** The CUDA context was created *after* the first
    context-using call → CUresult 201. Never hit earlier because the script
    always died at dlopen first.
@@ -176,8 +185,9 @@ reference implementation.
   unchanged — still capped).
 - **`ProbeFalseNegative` detection is backend-generic** (was nvidia-smi
   only, so an AMD probe miss was structurally invisible): fires when
-  selection landed on CPU while `nvidia-smi -L` lists a GPU OR `/dev/kfd`
-  exists. Custom TOML probes have no presence signal — documented gap.
+  selection landed on CPU while the shared WSL-aware `nvidia::smi` lists a
+  GPU OR `/dev/kfd` exists. Custom TOML probes have no presence signal —
+  documented gap.
 - **`UnifiedHostOOM` detection reads `/proc/vmstat` `oom_kill`** (host-level
   kernel counter) instead of the `memory.events` of a cgroup that was
   never the container's (always 0). Mitigation text updated to match.
@@ -191,7 +201,7 @@ reference implementation.
   as-is, but `cargo test` (libtest) also needs `-lgcc_s` — symlink the
   system `libgcc_s.so.1` into the fakelib — and the extracted `libc.so`
   ld-script's absolute `/lib`/`/usr/lib` paths repointed into the tree.
-  With those two additions the full suite (9 tests) builds and passes
+  With those two additions the full suite (9 tests at that time) builds and passes
   in a container with no C toolchain.
 - **Not done here, deliberately**: no `--security-opt` passthrough, no
   per-GPU selection, no change to `--mem` semantics for unified backends.
@@ -255,7 +265,7 @@ both modes, landing in the container's cgroup v2 `memory.max`). See
 cdi.rs/oci.rs and the model-conformance wording fixes.
 
 `--cdi` also only wrote the spec to `/tmp/accelrun-cdi`, which the daemon
-never scans, so `--device cdi:accel.local/gpu=gpu0` was unresolvable. Added
+never scans, so `--device accel.local/gpu=gpu0` was unresolvable. Added
 `cdi::install_cdi_spec`: on `--cdi`, accelrun installs the spec into
 `/var/run/cdi` (fallback `/etc/cdi`) and fails loudly with remediation if
 neither is writable (typically root). A daemon reload may still be needed
@@ -278,8 +288,35 @@ Implemented the `docs/cdi-mount-hint-plan.md` plan:
 - `clean.sh` now notes the daemon reload after CDI-spec removal and the
   rootless/custom `cdi-spec-dirs` limitation.
 
-Verification status: `cargo test` 11/11 passes and `cargo build --release`
+Verification status: `cargo test` 12/12 passes and `cargo build --release`
 succeeds (toolchain bootstrapped with rustup + the documented fakelib
 workaround). `--cdi --dry-run` verified side-effect-free; the non-root
 `--cdi` path returns the clean remediation error. The sudo-install sidecar
 write (plan step 4) is still pending on a root-capable host.
+
+## 2026-12 — `docker run` wrapper + collision handling
+
+`accelrun run` became a transparent `docker run` wrapper (see
+docs/docker-wrapper.md): it consumes only its own `--accel-*` flags and
+forwards every other argument verbatim, prepending the injection before the
+positional image. `--mem`/`--image`/`--volume`/`--name`/… were dropped in
+favour of passthrough; `--mem` → `--accel-mem`.
+
+- **`--gpus all` fallback removed.** It was the toolkit path accelrun exists
+  to avoid, and it only fired in a faulty/restricted environment anyway
+  (`nvidia-smi` enumerates by reading the device nodes, so "driver works but
+  no nodes" cannot occur on a healthy host). accelrun now errors with a
+  remediation hint; `nvidia_toolkit_present`/`find_on_path` removed.
+- **Collision handling ("louder is better").** `build_run_argv` (extracted
+  from `launch` for testability) scans the passthrough (`scan_user_flags`) and
+  skips generated `--device`/`-v`/`-e` the user already supplied: an identical
+  duplicate is silently skipped, while a *different* value at the same spot
+  (e.g. `-e ACCEL_BACKEND=cpu` against an attached GPU, or a `-v` mounting
+  another source over a driver lib) prints a loud warning and lets the user's
+  flag stand — their responsibility.
+- **`--mount` deduped** alongside `-v`/`--volume` (parses `target=`).
+- **Top-level `accelrun --help` / `--version`** added (version from
+  `CARGO_PKG_VERSION`).
+
+Verification: `cargo test` 20/20 passes; `cargo build --release` succeeds
+(toolchain + fakelib workaround, as before).

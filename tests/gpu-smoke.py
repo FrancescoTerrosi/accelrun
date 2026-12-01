@@ -10,9 +10,9 @@ no pip, no compiler. Exercises exactly what accelrun injects:
     compiler                          (the libs added in the session-12 fix)
 
 Run on the GPU host (rebuild accelrun first!):
-  ./accelrun run --mem 12Gi --image python:3.12-slim \
+  ./accelrun run --accel-mem 12Gi \
       --volume $(pwd)/tests/gpu-smoke.py:/tmp/gpu-smoke.py:ro \
-      -- python3 /tmp/gpu-smoke.py
+      python:3.12-slim -- python3 /tmp/gpu-smoke.py
 
 Failure-mode map:
   dlopen fails             -> device nodes / driver libs not injected
@@ -40,7 +40,7 @@ print("== accelrun env contract ==")
 for k in ("ACCEL_BACKEND", "ACCEL_MEM_BYTES", "ACCEL_UNIFIED", "ACCEL_DEVICE", "ACCEL_NAME"):
     print(f"  {k:16s} = {os.environ.get(k, '<unset>')}")
 if os.environ.get("ACCEL_BACKEND") == "cpu":
-    print("  (cpu fallback selected — no GPU expected; lower --mem, or make"
+    print("  (cpu fallback selected — no GPU expected; lower --accel-mem, or make"
           " the GPU visible to the probe: /dev/nvidia* on Linux, /dev/dxg"
           " + the Windows driver on WSL)")
 

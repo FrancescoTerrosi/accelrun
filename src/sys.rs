@@ -5,13 +5,12 @@
 //! but containers are placed in cgroups by dockerd, so the cap never reached
 //! the workload (and its "capped unified RAM" success message was fiction).
 //! The real enforcement lever is the launcher-issued `docker --memory`
-//! (oci.rs), applied in BOTH direct and `--cdi` modes and landing in the
+//! (oci.rs), applied in BOTH direct and `--accel-cdi` modes and landing in the
 //! container's cgroup v2 `memory.max`. CDI has no memory-limit field, so
 //! the emitted spec carries no cgroup rule (see cdi.rs). See
 //! docs/decisions.md, model-conformance fixes.
 
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -36,7 +35,7 @@ impl Fault {
     pub fn mitigation(&self) -> &'static str {
         match self {
             Fault::ProbeFalseNegative => "re-run `accelrun probe`; check device nodes",
-            Fault::UnifiedHostOOM => "lower --mem below total RAM (docker --memory caps the container)",
+            Fault::UnifiedHostOOM => "lower --accel-mem below total RAM (docker --memory caps the container)",
             Fault::VramOvercommit => "use ACCEL_MEM_BYTES app-level budget; quantize model",
             Fault::BackendCrashMidRun => "check dmesg; re-run with ACCEL_BACKEND=cpu fallback",
             Fault::NumericDrift => "compare output hashes across backends; set tolerance in test",
@@ -49,6 +48,7 @@ impl Fault {
 /// that OOMs the whole host increments this. (The old hook read the
 /// `memory.events` of a cgroup the CLI had created for itself — never the
 /// container's — so it could only ever read 0.)
+/// Deliberately dormant: not wired into `main` yet (one live hook — vision.md).
 pub fn host_oom_kills() -> u64 {
     std::fs::read_to_string("/proc/vmstat")
         .ok()
@@ -65,23 +65,19 @@ pub fn detect(f: Fault, ctx_backend: &str) -> bool {
     match f {
         Fault::UnifiedHostOOM => host_oom_kills() > 0,
         Fault::ProbeFalseNegative => {
-            // "GPU present but not detected -> silently ran on CPU": only
-            // meaningful when selection actually landed on CPU (any other
-            // backend means the accelerator WAS detected). Presence sources
-            // mirror the probes: `nvidia-smi -L` (works even without numbered
-            // device nodes — the WSL case) and `/dev/kfd` (the AMD probe's
-            // gate). The pre-fix hook checked nvidia-smi only, so an AMD
-            // probe miss was structurally invisible. Custom TOML probes have
-            // no generic presence signal — uncovered, documented gap.
+            // Presence sources mirror the probes: the shared
+            // `nvidia::smi` helper (tries /usr/lib/wsl/lib then PATH — the
+            // WSL case) and `/dev/kfd` (the AMD probe's gate). The pre-fix
+            // hook checked PATH-only nvidia-smi, so an AMD probe miss and a
+            // WSL PATH miss were both structurally invisible. Custom TOML
+            // probes have no generic presence signal — uncovered,
+            // documented gap.
             if ctx_backend != "cpu" {
                 return false;
             }
-            let nvidia_listed = Command::new("nvidia-smi")
-                .arg("-L")
-                .output()
+            let nvidia_listed = crate::probe::nvidia::smi(&["-L"])
                 .map(|o| {
-                    o.status.success()
-                        && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains("GPU"))
+                    String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains("GPU"))
                 })
                 .unwrap_or(false);
             nvidia_listed || Path::new("/dev/kfd").exists()

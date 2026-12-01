@@ -16,9 +16,9 @@ build, no pip, no compiler. Exercises exactly what accelrun injects:
   - libamdhip64.so.1        (HIP runtime, "cudart"-thin)
 
 Run on the AMD GPU host:
-  ./accelrun run --mem 16Gi --image python:3.12-slim \
+  ./accelrun run --accel-mem 16Gi \
       --volume $(pwd)/tests/amd-smoke.py:/tmp/amd-smoke.py:ro \
-      -- python3 /tmp/amd-smoke.py
+      python:3.12-slim -- python3 /tmp/amd-smoke.py
 
 Unlike the NVIDIA smoke there is NO kernel launch here: hand-written AMDGCN
 is not practical the way hand-written PTX is, and a bidirectional DMA

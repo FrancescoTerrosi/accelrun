@@ -16,7 +16,7 @@ pub struct Request {
 ///   3. CPU — only when no accelerator exists               -> false/true
 /// CPU never wins merely because its RAM happens to meet a budget that an
 /// accelerator misses: the pre-fix `viable = mem_total >= budget` filter
-/// made exactly that happen *silently* (the NV4ads `--mem 8Gi` case), which
+/// made exactly that happen *silently* (the NV4ads `--accel-mem 8Gi` case), which
 /// is this project's own ProbeFalseNegative failure mode ("GPU present but
 /// not detected -> silently ran on CPU").
 pub fn select(accels: Vec<Accelerator>, req: &Request) -> (Accelerator, bool) {
@@ -38,7 +38,7 @@ pub fn select(accels: Vec<Accelerator>, req: &Request) -> (Accelerator, bool) {
             short.push(a);
         }
     }
-    // Rank within a tier: score desc (bandwidth, --unified doubling), then
+    // Rank within a tier: score desc (bandwidth, --accel-unified doubling), then
     // mem_total desc as tie-break (a 15.9-GiB GPU beats a 15-GiB one for a
     // 16-GiB request).
     let rank = |mut v: Vec<Accelerator>| -> Option<Accelerator> {
@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn gpu_short_on_budget_beats_cpu_that_meets_it() {
         // The planned NV4ads session case: 4-GiB GPU, 16-GiB host RAM,
-        // --mem 8Gi. Pre-fix behavior: silent CPU (CPU RAM made `viable`
+        // --accel-mem 8Gi. Pre-fix behavior: silent CPU (CPU RAM made `viable`
         // non-empty). Post-fix: the GPU, loudly degraded.
         let (a, fb) = select(
             vec![

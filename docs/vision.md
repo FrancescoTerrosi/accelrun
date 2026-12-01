@@ -23,7 +23,7 @@ and injects devices / env vars / memory caps via direct argv injection
    the budget is *enforced* as a **host-RAM cap** with the launcher's real
    lever — docker `--memory`, applied in all modes and landing in the
    container's cgroup v2 `memory.max`. CDI has no memory-limit field, so the
-   emitted CDI spec carries no cgroup rule; `--cdi` mode uses the same
+   emitted CDI spec carries no cgroup rule; `--accel-cdi` mode uses the same
    `docker --memory`.
 3. Discrete VRAM on consumer NVIDIA cannot be hard-capped without MIG — expose
    the budget as an app-level contract (`ACCEL_MEM_BYTES`) instead. Documented gap.
@@ -37,11 +37,12 @@ App (Triton/MLIR/SYCL/WebGPU portable code)
         │ reads env: ACCEL_BACKEND, ACCEL_NAME, ACCEL_MEM_BYTES,
         │             ACCEL_UNIFIED, ACCEL_DEVICE
         ▼
-accelrun run --mem 16Gi --image X -- cmd      (probe → select → inject)
+accelrun run --accel-mem 16Gi X -- cmd              (probe → select → inject)
         │
         ├─ direct (default, any Docker): ACCEL_* env + raw /dev/nvidia*
         │  nodes + control nodes + driver libs bind-mounted :ro
-        └─ cdi (opt-in, Docker ≥ 25):    --device cdi:accel.local/gpu=gpu0
+        └─ cdi (opt-in, Docker ≥ 28.2):
+           --device accel.local/gpu=gpu0
            (spec emitted every run — the orchestrator integration surface)
         ▼
 Backend: nvidia | amd | metal | custom | cpu

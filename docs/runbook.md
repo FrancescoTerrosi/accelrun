@@ -9,13 +9,12 @@ open kernel module, no NVIDIA Container Toolkit, ollama workload).
 | Mode | When | Requirements |
 |---|---|---|
 | **direct** (default) | bare-metal `/dev/nvidia*` nodes, or WSL2 (`/dev/dxg` + Windows driver) | none: any docker |
-| **cdi** (`--cdi`) | vendor-neutral spec publication/demonstration (not a compute attach path — direct mode does that) | docker ≥ 25 to resolve it; spec auto-installed to `/var/run/cdi` (fallback `/etc/cdi`) — may need a daemon reload |
-| `--gpus all` (last resort) | driver works but neither numbered nodes nor `/dev/dxg` visible (restricted namespaces) | NVIDIA Container Toolkit registered in the daemon |
+| **cdi** (`--accel-cdi`) | vendor-neutral spec publication/demonstration (not a compute attach path — direct mode does that) | docker ≥ 28.2 (CDI enabled by default) to resolve it; spec auto-installed to `/var/run/cdi` (fallback `/etc/cdi`) — may need a daemon reload |
 | (non-accelrun) host-native service | no GPU in containers at all | host systemd service + `host-gateway` networking |
 
 Direct mode injects: numbered device nodes + control nodes (`nvidiactl`,
 `nvidia-uvm`, `nvidia-uvm-tools`), the driver libraries bind-mounted both at
-their host path **and** mirrored into `/usr/lib/x86_64-linux-gnu` (cross-distro
+their host path **and** mirrored into the host multiarch dir (cross-distro
 loader paths), host `/usr/bin/nvidia-smi`, and the env contract (`ACCEL_*`).
 On WSL2 the same direct mode takes the WSL shape (`/dev/dxg` +
 `/usr/lib/wsl/lib`) — see
@@ -33,28 +32,27 @@ nodes' groups, the host ROCm userspace bind-mounted and mirrored, host
 accelrun probe                    # detected backends + diagnostics
 accelrun faults                   # FMEA registry
 
-accelrun [run] --mem 14Gi [--unified] [--name N] [--network NET]
-              [-d] [-p HOST:PORT]... [-e KEY=VAL]... [--restart POLICY]
-              [--cdi] [--dry-run] [--volume SRC:DST[:ro]]...
-              --image IMG -- CMD...
+accelrun [run] [docker run flags...] [--accel-mem 14Gi] [--accel-unified]
+              [--accel-backend B] [--accel-strict] [--accel-cdi] [--accel-dry-run]
+              IMAGE [-- CMD...]
 ```
 
 - `run` is optional: bare flags are treated as run.
-- `--mem` is a budget HINT (Gi/Mi/raw bytes): selection degrades gracefully
+- `--accel-mem` is a budget HINT (Gi/Mi/raw bytes): selection degrades gracefully
   (no hard VRAM cap without MIG — `ACCEL_MEM_BYTES` is an app-level contract).
-- `-d`/`--restart` drop `--rm` (docker refuses `--rm` + `--restart`): failed
-  or one-shot detached containers stay behind — remove with `docker rm`.
-- `--dry-run` prints the exact docker argv. **First** debugging tool.
+- Every flag accelrun does not recognize (docker flags, positional `IMAGE`,
+  `--`, CMD) passes through to `docker run` verbatim — accelrun wraps, not
+  replaces, `docker run`.
+- `--accel-dry-run` prints the exact docker argv. **First** debugging tool.
 
 ## Verified recipe: ollama as a named GPU peer on a compose network
 
 ```bash
 docker network create accel
-./accelrun run --mem 14Gi --name ollama --network accel -d \
+./accelrun run --accel-mem 14Gi --name ollama --network accel -d \
     --restart unless-stopped -p 11434:11434 \
-    --image ollama/ollama:latest \
     --volume ollama-data:/root/.ollama \
-    -- serve
+    ollama/ollama:latest -- serve
 docker exec ollama ollama pull qwen2.5:14b
 docker exec ollama ollama ps          # PROCESSOR must say "100% GPU"
 ```
@@ -70,7 +68,7 @@ running service container.
 1. Host `nvidia-smi` — necessary, **not** sufficient (never touches CUDA/UVM).
 2. Host CUDA probe with `*_v2` symbols (below) — the TRUE host check.
 3. `accelrun probe` — backend + diagnostics sane.
-4. `--dry-run` — the argv you expect (devices, libs, env)?
+4. `--accel-dry-run` — the argv you expect (devices, libs, env)?
 5. `docker inspect <c> --format '{{json .HostConfig.Devices}}'` — what the
    container really got: numbered nodes + control nodes?
 6. In-container `nvidia-smi -L` (glibc images only).
@@ -131,7 +129,7 @@ WSL verification ladder (in the distro):
    `nvidia-smi` on the Windows side.
 3. `/usr/lib/wsl/lib/nvidia-smi -L` lists the GPU; `./accelrun probe` shows
    the `nvidia` line with `devices=["/dev/dxg"]` plus the dxg diagnostic.
-4. `./accelrun run --mem 8Gi --image python:3.12-slim --dry-run -- true` —
+4. `./accelrun run --accel-mem 8Gi python:3.12-slim --accel-dry-run -- true` —
    the argv must carry `--device /dev/dxg`, the wsl-lib mount, and
    `LD_LIBRARY_PATH`.
 5. `gpu-smoke.py` (README recipe) — the definitive verdict.
@@ -151,7 +149,7 @@ Same direct-mode philosophy as NVIDIA, no AMD Container Runtime Toolkit:
   file permissions still win, and AMD nodes are 0660 root:video/render
   (NVIDIA's are 0666, which is why the NVIDIA path never needed this).
 - Host ROCm userspace bind-mounted read-only and mirrored into
-  `/usr/lib/x86_64-linux-gnu` (cross-distro loader fix, same as NVIDIA):
+  the host multiarch dir (cross-distro loader fix, same as NVIDIA):
   `libhsa-runtime64`/`libhsakmt` (KFD userspace — the "libcuda" analog),
   `libamdhip64` (HIP runtime), `libamd_comgr` (code-object JIT),
   `libdrm_amdgpu`/`libdrm` (render-node GEM path), `libelf`/`libnuma`
@@ -165,7 +163,7 @@ AMD-specific verification ladder (each step must PASS once in its life):
 1. Host `rocminfo` (or `amd-smi list`) — necessary, **not** sufficient.
 2. `accelrun probe` — `amd` backend listed with sane memory + devices
    (kfd first, then renderD nodes).
-3. `--dry-run` — argv must contain `--device /dev/kfd`, the renderD
+3. `--accel-dry-run` — argv must contain `--device /dev/kfd`, the renderD
    `--device`s, the stat'd node gids via `--group-add` (present when nodes
    are group-owned, e.g. `video`/`render`; absent on `0666 root:root`
    hosts), the ROCm lib binds, and **no** `NVIDIA_VISIBLE_DEVICES`.
@@ -220,8 +218,8 @@ Session checklist:
    /dev/dri/renderD*` shows the 0660 video/render nodes (note the gids —
    the `--group-add` logic stat's them).
 4. Build accelrun via the Docker image (no Rust on host needed) and run
-   the AMD ladder above. `--mem 2Gi` fits the 4-GiB frame buffer cleanly;
-   `--mem 8Gi` demonstrates the graceful-degradation path: the warning
+   the AMD ladder above. `--accel-mem 2Gi` fits the 4-GiB frame buffer cleanly;
+   `--accel-mem 8Gi` demonstrates the graceful-degradation path: the warning
    must fire naming `amd` (8 GiB requested > 4 GiB VRAM) and the backend
    must stay `amd` — the pre-2026-11 code silently selected CPU here
    (P0 bug, fixed with the select.rs rework; unit-tested, see
@@ -247,10 +245,10 @@ its silicon yet: no AMD GPU session, no WSL2 host session).
 | **[nvidia]** in-container nvidia-smi: "No devices were found" | numbered `/dev/nvidia[0-9]*` not injected (glob class parser bug; or WSL-like host with only control nodes) | inspect `HostConfig.Devices`; fixed parser; WSL hosts → direct dxg attach (WSL2 section below) |
 | **[amd]** in-container rocminfo/HIP: 0 GPU agents | `/dev/kfd` not injected (the pre-fix probe passed only renderD; kfd is THE compute interface) | inspect `HostConfig.Devices`; must contain kfd + renderD |
 | **[amd]** hipGetDeviceCount=0 as non-root but works as root | node file perms: docker `--device` doesn't relax them (kfd is 0660 video/render group; render gid is not standardized) | accelrun passes `--group-add <node gid>`; verify it is in the argv |
-| **[nvidia]** `dlopen("libcuda.so.1")` fails in a Debian-family image (Fedora host) | identity bind of `/usr/lib64` invisible to the multiarch loader | libs mirrored into `/usr/lib/x86_64-linux-gnu` — keep that in any future lib logic |
+| **[nvidia]** `dlopen("libcuda.so.1")` fails in a Debian-family image (Fedora host) | identity bind of `/usr/lib64` invisible to the multiarch loader | libs mirrored into the host multiarch dir — keep that in any future lib logic |
 | **[amd]** `dlopen("libhsa-runtime64.so.1")` fails (same shape) | same multiarch issue for `/opt/rocm/lib` / `/usr/lib64` binds | ROCm libs are mirrored the same way |
 | **[amd]** HSA/HIP init fails with EPERM/mmap errors | seccomp blocking mappings (AMD marks `seccomp=unconfined` optional, recommended for numactl-based HPC) | reproduce by adding `--security-opt seccomp=unconfined` manually — accelrun has no passthrough for it yet (known gap) |
-| **[amd]** corrupt round-trips / symbol errors with rocm-carrying images (rocm/*, rocm/pytorch) | host ROCm bind-mounts SHADOW the image's own copies; version skew | keep host ROCm >= image ROCm, or strip the lib binds from a `--dry-run` argv |
+| **[amd]** corrupt round-trips / symbol errors with rocm-carrying images (rocm/*, rocm/pytorch) | host ROCm bind-mounts SHADOW the image's own copies; version skew | keep host ROCm >= image ROCm, or strip the lib binds from a `--accel-dry-run` argv |
 | **[amd]** device count ok, gfx/arch errors at runtime | host ROCm version does not support the GPU arch | upgrade host ROCm; `HSA_OVERRIDE_GFX_VERSION` is a user-side escape hatch (accelrun will not set it) |
 | **[wsl]** probe prints `cpu` despite a GPU on the Windows side | PATH-only nvidia-smi lookup missed `/usr/lib/wsl/lib` (non-Ubuntu distros keep it off PATH) — fixed 2026-11-08: the probe tries both — or no Windows driver, so no `/dev/dxg` at all | install the NVIDIA driver **on Windows**; `accelrun probe` diagnostics name both smi paths it tries |
 | **[wsl]** in-container `dlopen("libcuda.so.1")` fails | wsl-lib mount or `LD_LIBRARY_PATH` missing from the argv; or the image pre-set `LD_LIBRARY_PATH` and the attach overrode it; or (Docker Desktop) the daemon resolved the bind in its own VM | dry-run must show `-v /usr/lib/wsl/lib:...` + `-e LD_LIBRARY_PATH=...`; use docker native to the distro |
@@ -263,13 +261,14 @@ its silicon yet: no AMD GPU session, no WSL2 host session).
 | `ollama ps` empty right after start | normal: models load on demand | run one prompt first, then `ps` |
 | workload "works" but slowly | silent CPU fallback (ollama's specialty) | `ollama ps` PROCESSOR column / in-container `nvidia-smi` during generation |
 | nvidia-smi fine, CUDA broken | nvidia-smi never uses UVM/contexts | host probe (ladder step 2); only a 201 from `_v2` deserves a driver hunt |
+| **[nvidia]** in-container CUDA init fails but `nvidia-smi`/`ls /dev/nvidia*` look fine | `/dev/nvidia-uvm` was absent at launch (created on demand at first CUDA use) so it wasn't passed | run any CUDA call on the host once (or `modprobe nvidia_uvm`) and re-run; `accelrun probe` now reports uvm presence |
 
 ## Bisection methodology (when a container misbehaves)
 
 1. **Same snippet, host vs container** — the container faithfully mirrors
    host state; identical failure on the host = not an injection problem.
 2. `docker inspect .HostConfig.Devices` — the truth about container creation.
-3. `--dry-run` — the truth about the argv accelrun assembles.
+3. `--accel-dry-run` — the truth about the argv accelrun assembles.
 4. `/proc/<pid>/fd` (add a `sleep` to the probe) — which device nodes a
    process actually opened. No strace required.
 5. `dmesg` for NVRM/Xid/uvm lines — RM-level failures log there.
@@ -278,12 +277,13 @@ its silicon yet: no AMD GPU session, no WSL2 host session).
 
 `./clean.sh` uninstalls everything accelrun leaves behind — inside **and**
 outside the repo: build artifacts (`target/`, local binaries), docker objects
-(containers matched via the `ACCEL_*` env contract, the `accel` network,
-the `ollama-data` volume — models re-download —, the image), `/tmp/accelrun-cdi`,
+(containers matched via the `ACCEL_*` env contract (direct) or their CDI
+`DeviceRequests` (`--accel-cdi`), the `accel` network, the `ollama-data` volume —
+models re-download —, the image), `/tmp/accelrun-cdi`,
 CDI specs registered under `/etc/cdi`/`/var/run/cdi`, and (legacy,
 pre-2026-11 builds only) the `/sys/fs/cgroup/accelrun` cgroup. `--all` adds user-owned pieces
 (`~/.config/accelrun`, installed binaries on `$PATH`, dev-host `/tmp` dirs).
-Run `./clean.sh --dry-run` first; interactive prompts by default; it never
+Run `./clean.sh --accel-dry-run` first; interactive prompts by default; it never
 runs global docker prunes (build cache is left to `docker system df -v` + you).
 
 ## Host requirements (the boring checklist)

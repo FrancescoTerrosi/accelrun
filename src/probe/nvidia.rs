@@ -11,7 +11,7 @@ pub struct NvidiaProbe;
 /// Windows driver ships nvidia-smi (and libcuda, ...) under
 /// /usr/lib/wsl/lib, which non-Ubuntu distros often leave off PATH — a
 /// PATH-only lookup silently degrades WSL hosts to the CPU backend.
-fn smi(args: &[&str]) -> Option<std::process::Output> {
+pub(crate) fn smi(args: &[&str]) -> Option<std::process::Output> {
     for exe in ["/usr/lib/wsl/lib/nvidia-smi", "nvidia-smi"] {
         if let Ok(out) = Command::new(exe).args(args).output() {
             if out.status.success() {
@@ -47,7 +47,7 @@ impl Probe for NvidiaProbe {
         //    /usr/lib/wsl/lib + LD_LIBRARY_PATH, the same shape as
         //    nvidia-container-toolkit's own WSL mode, still toolkit-free.
         //  - anything else (restricted namespace): keep devices EMPTY so
-        //    launch() takes the --gpus all last resort instead of a broken
+        //    launch() errors (no nodes to attach) instead of a broken
         //    raw-node injection ("No devices were found" in-container).
         let mut devices = gpus;
         if !devices.is_empty() {
@@ -62,16 +62,33 @@ impl Probe for NvidiaProbe {
         let out = smi(&[
             "--query-gpu=name,memory.total",
             "--format=csv,noheader,nounits",
-        ])?;
-        let line = String::from_utf8_lossy(&out.stdout);
-        let first = line.lines().next()?;
-        let mut it = first.split(',').map(|s| s.trim());
-        let name = it.next()?.to_string();
-        let mem_mib: u64 = it.next()?.parse().ok()?;
+        ]);
+        let mut parsed: Option<(String, u64)> = None;
+        if let Some(o) = &out {
+            let line = String::from_utf8_lossy(&o.stdout);
+            if let Some(first) = line.lines().next() {
+                let mut it = first.split(',').map(|s| s.trim());
+                if let (Some(n), Some(m)) = (it.next(), it.next().and_then(|s| s.parse::<u64>().ok())) {
+                    parsed = Some((n.to_string(), m * 1024 * 1024));
+                }
+            }
+        }
+        let (name, mem_total) = match parsed {
+            Some(v) => v,
+            // Query/parse failure must not discard node evidence (A1/S5):
+            // numbered /dev/nvidia* nodes (or /dev/dxg on WSL) already proved
+            // the GPU is present. Memory is unknown: use 0 so selection still
+            // warns (degraded) instead of pretending a budget is met.
+            None if !devices.is_empty() => (
+                "NVIDIA GPU (nodes; smi query unavailable)".to_string(),
+                0,
+            ),
+            None => return None,
+        };
         Some(Accelerator {
             backend: Backend::Nvidia,
             name,
-            mem_total: mem_mib * 1024 * 1024,
+            mem_total,
             // HBM-class consumer card; exact value not critical for ranking.
             mem_bandwidth_gbps: 1000.0,
             devices,
@@ -93,12 +110,19 @@ pub fn diagnostics() -> Vec<String> {
     let mut out = vec![
         format!("/dev/nvidia[0-9]* nodes: {:?}", nodes),
         smi_line,
+        format!("/dev/nvidia-uvm: {}", if Path::new("/dev/nvidia-uvm").exists() { "present" } else { "absent" }),
+        format!("/dev/nvidia-modeset: {}", if Path::new("/dev/nvidia-modeset").exists() { "present" } else { "absent" }),
     ];
     if Path::new("/dev/dxg").exists() {
         out.push("/dev/dxg: present (WSL2) -> toolkit-free WSL attach".to_string());
     } else if nodes.is_empty() {
         out.push(
-            "note: no device nodes visible -> will use --gpus all if driver present".to_string(),
+            "note: no device nodes visible -> cannot attach (faulty or restricted environment; accelrun does not use --gpus all)".to_string(),
+        );
+    }
+    if !nodes.is_empty() && !Path::new("/dev/nvidia-uvm").exists() {
+        out.push(
+            "note: /dev/nvidia-uvm absent — it is created on first CUDA use; run any CUDA call on the host once before container CUDA".to_string(),
         );
     }
     out

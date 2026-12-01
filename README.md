@@ -2,7 +2,7 @@
 
 **Run GPU workloads in containers with no NVIDIA Container Toolkit, no runtime registration, and any Docker version.**
 
-`accelrun` is a single zero-dependency Rust binary (~506 KB) that probes your host, picks the best accelerator for a requested memory budget, and launches containers with the GPU passed through as raw device nodes plus bind-mounted driver libraries. Your workload stays portable across NVIDIA / AMD / Apple Metal / custom accelerators / CPU via a vendor-neutral environment contract (`ACCEL_*`) — and optionally as a vendor-neutral CDI device.
+`accelrun` is a single zero-dependency Rust binary (~0.5 MB) that probes your host, picks the best accelerator for a requested memory budget, and launches containers with the GPU passed through as raw device nodes plus bind-mounted driver libraries. Your workload stays portable across NVIDIA / AMD / Apple Metal / custom accelerators / CPU via a vendor-neutral environment contract (`ACCEL_*`) — and optionally as a vendor-neutral CDI device.
 
 ## Quickstart
 
@@ -32,7 +32,7 @@ cpu      CPU x4             mem= 33402966016 BW=    50 GB/s unified=true  device
 Run a container claiming a 12 GiB accelerator:
 
 ```console
-$ ./accelrun run --mem 12Gi --image python:3.12-slim -- \
+$ ./accelrun run --accel-mem 12Gi python:3.12-slim -- \
     python -c "import os; print(os.environ['ACCEL_BACKEND'], os.environ['ACCEL_MEM_BYTES'])"
 nvidia 12884901888        # on a GPU host
 cpu    12884901888        # on a machine without a GPU (warning on stderr)
@@ -41,9 +41,9 @@ cpu    12884901888        # on a machine without a GPU (warning on stderr)
 The GPU is really in the container — verify with real CUDA compute (driver API only: no CUDA toolkit, no pip, no compiler):
 
 ```bash
-./accelrun run --mem 12Gi --image python:3.12-slim \
+./accelrun run --accel-mem 12Gi \
     --volume $(pwd)/tests/gpu-smoke.py:/tmp/gpu-smoke.py:ro \
-    -- python3 /tmp/gpu-smoke.py
+    python:3.12-slim -- python3 /tmp/gpu-smoke.py
 ```
 
 If that prints `PASS`, you have PTX-JIT'd vector-add running in a container launched with zero toolkit involvement.
@@ -56,7 +56,7 @@ If that prints `PASS`, you have PTX-JIT'd vector-add running in a container laun
 
 **It is not:**
 - **CUDA emulation** — portability is at the workload's IR level (same model as LLVM/XLA), not in the launcher.
-- **Hard VRAM capping** — `--mem` is a budget hint (`ACCEL_MEM_BYTES`); consumer cards have no MIG, so capping is left as a documented gap.
+- **Hard VRAM capping** — `--accel-mem` is a budget hint (`ACCEL_MEM_BYTES`); consumer cards have no MIG, so capping is left as a documented gap.
 - **Multi-node / k8s scheduling** — the emitted CDI spec is the integration surface for orchestrators.
 - **Alpine/musl** for NVIDIA userspace — host driver binaries are glibc; use glibc images such as `python:3.12-slim`.
 
@@ -65,13 +65,16 @@ If that prints `PASS`, you have PTX-JIT'd vector-add running in a container laun
 | Mode | When it engages | Requirements |
 |---|---|---|
 | **direct** (default) | bare-metal host with `/dev/nvidia*` nodes, or WSL2 (`/dev/dxg` + Windows driver) | none — works on any Docker |
-| **cdi** (`--cdi` flag) | vendor-neutral spec publication/demonstration (not a compute attach path — direct mode does that) | Docker ≥ 25 to resolve it; spec auto-installed to `/var/run/cdi` (fallback `/etc/cdi`) — may need a daemon reload |
-| `--gpus all` (automatic last resort) | driver works but neither numbered nodes nor `/dev/dxg` are visible (restricted namespaces) | NVIDIA Container Toolkit — accelrun errors with remediation if absent |
+| **cdi** (`--accel-cdi` flag) | vendor-neutral spec publication/demonstration (not a compute attach path — direct mode does that) | Docker ≥ 28.2 (CDI enabled by default) to resolve it; spec auto-installed to `/var/run/cdi` (fallback `/etc/cdi`) — may need a daemon reload |
+
+If the driver works but no device nodes are visible, accelrun errors with a
+remediation hint rather than falling back to the NVIDIA Container Toolkit
+(`--gpus all`) — see the note below.
 
 Direct mode injects, with no toolkit involved:
 
 - numbered `/dev/nvidia*` device nodes **and** control nodes (`nvidiactl`, `nvidia-uvm`, `nvidia-uvm-tools`)
-- the full driver-library set (`libcuda`, NVML, PTX JIT, compiler, ...) bind-mounted read-only — mirrored into `/usr/lib/x86_64-linux-gnu` so Debian/Ubuntu images' loader finds them
+- the full driver-library set (`libcuda`, NVML, PTX JIT, compiler, ...) bind-mounted read-only — mirrored into the host multiarch dir (e.g. `/usr/lib/x86_64-linux-gnu`) so Debian/Ubuntu images' loader finds them
 - host `nvidia-smi` bind-mounted into the container
 - on WSL2, the same toolkit-free attach takes the WSL shape: `/dev/dxg` (the paravirt compute node) plus the Windows driver's `/usr/lib/wsl/lib` bind-mounted read-only, with `LD_LIBRARY_PATH` pointing the loader at it — mirroring nvidia-container-toolkit's own WSL mode
 - the `ACCEL_*` environment contract, plus `NVIDIA_VISIBLE_DEVICES=all` and `NVIDIA_DRIVER_CAPABILITIES=compute,utility`
@@ -83,7 +86,7 @@ host ROCm userspace (`libhsa-runtime64`, `libamdhip64`, comgr, `libdrm_amdgpu`,
 ...) mirrored into the multiarch dir the same way — details, the AMD
 verification ladder, and its failure map live in the [runbook](docs/runbook.md).
 
-Use `--dry-run` at any time to print the exact `docker` argv accelrun would run — the first debugging tool.
+Use `--accel-dry-run` at any time to print the exact `docker` argv accelrun would run — the first debugging tool.
 
 ## The `ACCEL_*` contract
 
@@ -97,7 +100,7 @@ What the container sees, regardless of the backend that served it:
 | `ACCEL_UNIFIED` | `true` if memory is unified with host RAM (APU, Apple, CPU) |
 | `ACCEL_DEVICE` | primary device node (empty when backend has none) |
 
-Optionally, the same resource is published as a vendor-neutral CDI device — `--device cdi:accel.local/gpu=gpu0` — with the spec written under `/tmp/accelrun-cdi` for inspection and, in `--cdi` mode, installed into the daemon's CDI directory (`/var/run/cdi`, falling back to `/etc/cdi`; a daemon reload may be needed). `--cdi` is **publication/demonstration only**: the spec carries the `ACCEL_*` env contract + device nodes, not the driver-library mounts, so compute attach still uses direct mode. `--cdi` also prints the backend's driver-library mount list and writes `/tmp/accelrun-cdi/mount-hints.txt`.
+Optionally, the same resource is published as a vendor-neutral CDI device — `--device accel.local/gpu=gpu0` — with the spec written under `/tmp/accelrun-cdi` for inspection and, in `--accel-cdi` mode, installed into the daemon's CDI directory (`/var/run/cdi`, falling back to `/etc/cdi`; a daemon reload may be needed). `--accel-cdi` is **publication/demonstration only**: the spec carries the `ACCEL_*` env contract + device nodes, not the driver-library mounts, so compute attach still uses direct mode. `--accel-cdi` also prints the backend's driver-library mount list and writes `/tmp/accelrun-cdi/mount-hints.txt`.
 
 ## CLI reference
 
@@ -105,26 +108,24 @@ Optionally, the same resource is published as a vendor-neutral CDI device — `-
 accelrun probe                          # detected backends + host diagnostics
 accelrun faults                         # FMEA-style fault registry (probe misses, OOM, drift, ...)
 
-accelrun [run] --mem SIZE [--unified] [--name N] [--network NET]
-              [-d] [-p HOST:PORT]... [-e KEY=VAL]... [--restart POLICY]
-              [--cdi] [--dry-run] [--volume SRC:DST[:ro]]...
-              --image IMG -- CMD...
+accelrun [run] [docker run flags...] [--accel-mem SIZE] [--accel-unified]
+              [--accel-backend B] [--accel-strict] [--accel-cdi] [--accel-dry-run]
+              IMAGE [-- CMD...]
 ```
 
 - `run` is optional: bare flags are treated as `run`.
-- `--mem` accepts `Gi` / `Mi` / raw bytes; if no backend meets the budget, the best accelerator is picked anyway (bandwidth-ranked, real GPU preferred over CPU) with a loud stderr warning naming the degraded backend — CPU only when no accelerator exists. Unified backends are hard-capped via docker `--memory`; discrete VRAM is hint-only.
-- `-d` and `--restart` drop `--rm`, so failed or one-shot detached containers stay behind — remove with `docker rm`.
+- `--accel-mem` accepts `Gi` / `Mi` / raw bytes; if no backend meets the budget, the best accelerator is picked anyway (bandwidth-ranked, real GPU preferred over CPU) with a loud stderr warning naming the degraded backend — CPU only when no accelerator exists. Unified backends are hard-capped via docker `--memory`; discrete VRAM is hint-only.
+- Every flag accelrun does not recognize (docker flags, the positional `IMAGE`, `--`, CMD) is passed through to `docker run` verbatim — accelrun wraps `docker run`, it doesn't replace it.
 - ENTRYPOINT-bearing images prefix `CMD` (e.g. pass `serve` for `ollama/ollama`, not `ollama serve`). For one-shots prefer ENTRYPOINT-less images like `python:3.12-slim`.
 
 A verified recipe — ollama as a named GPU peer on a compose network:
 
 ```bash
 docker network create accel
-./accelrun run --mem 14Gi --name ollama --network accel -d \
+./accelrun run --accel-mem 14Gi --name ollama --network accel -d \
     --restart unless-stopped -p 11434:11434 \
-    --image ollama/ollama:latest \
     --volume ollama-data:/root/.ollama \
-    -- serve
+    ollama/ollama:latest -- serve
 docker exec ollama ollama pull qwen2.5:14b
 docker exec ollama ollama ps    # PROCESSOR must say "100% GPU"
 ```
@@ -143,7 +144,7 @@ unified = false
 
 ## Troubleshooting
 
-Every failure you can hit has a mapped cause and fix — the [`runbook`](docs/runbook.md) contains a verification ladder (host probe → `--dry-run` → `docker inspect` → in-container smoke test), a failure map distilled from a real debugging session, and a bisection methodology. Start with `--dry-run` and the ladder; the map covers everything from "No devices were found" to legacy `cuMemGetInfo` lying with exit 201.
+Every failure you can hit has a mapped cause and fix — the [`runbook`](docs/runbook.md) contains a verification ladder (host probe → `--accel-dry-run` → `docker inspect` → in-container smoke test), a failure map distilled from a real debugging session, and a bisection methodology. Start with `--accel-dry-run` and the ladder; the map covers everything from "No devices were found" to legacy `cuMemGetInfo` lying with exit 201.
 
 ## Documentation
 
