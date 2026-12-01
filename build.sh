@@ -38,10 +38,28 @@ DRY_RUN=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --release)       RELEASE="$2"; shift 2 ;;
-    --release=*)     RELEASE="${1#*=}"; shift ;;
-    --tag)           TAG="$2"; shift 2 ;;
-    --tag=*)         TAG="${1#*=}"; shift ;;
+    --release)
+        if [ $# -lt 2 ] || [ -z "$2" ]; then
+          echo "error: --release requires a version (e.g. v0.1.2)" >&2
+          usage >&2
+          exit 2
+        fi
+        RELEASE="$2"; shift 2 ;;
+    --release=*)
+        RELEASE="${1#*=}"
+        [ -n "$RELEASE" ] || { echo "error: --release requires a version (e.g. v0.1.2)" >&2; usage >&2; exit 2; }
+        shift ;;
+    --tag)
+        if [ $# -lt 2 ] || [ -z "$2" ]; then
+          echo "error: --tag requires an image name (e.g. accelrun:latest)" >&2
+          usage >&2
+          exit 2
+        fi
+        TAG="$2"; shift 2 ;;
+    --tag=*)
+        TAG="${1#*=}"
+        [ -n "$TAG" ] || { echo "error: --tag requires an image name (e.g. accelrun:latest)" >&2; usage >&2; exit 2; }
+        shift ;;
     --no-cache)      NO_CACHE=true; shift ;;
     --keep-image)    KEEP_IMAGE=true; shift ;;
     --rm-image)      KEEP_IMAGE=false; shift ;;
@@ -147,15 +165,25 @@ if [ -n "$RELEASE" ]; then
     echo "  \$ cp accelrun $rel_bin"
     echo "  \$ sha256sum $rel_bin >> SHA256SUMS"
   else
-    cp "$repo_dir/accelrun" "$repo_dir/$rel_bin"
+    cp "$repo_dir/accelrun" "$repo_dir/$rel_bin" \
+      || { echo "FAIL: could not copy $rel_bin" >&2; exit 1; }
     # SHA256SUMS is a committed, cumulative record (one line per released
     # version). Upsert this version: drop any prior line for it (so a rebuild
     # can't leave a duplicate or a stale hash), then append the fresh hash.
     if [ -f "$repo_dir/SHA256SUMS" ]; then
-      grep -vF "  $rel_bin" "$repo_dir/SHA256SUMS" > "$repo_dir/SHA256SUMS.tmp" \
-        && mv "$repo_dir/SHA256SUMS.tmp" "$repo_dir/SHA256SUMS"
+      grep -vF "  $rel_bin" "$repo_dir/SHA256SUMS" > "$repo_dir/SHA256SUMS.tmp"
+      grep_status=$?
+      # grep exits 1 when it selects zero lines (e.g. the file holds only the
+      # line being dropped); that is a valid empty filter, not an error.
+      if [ "$grep_status" -gt 1 ]; then
+        echo "FAIL: could not filter SHA256SUMS" >&2
+        exit 1
+      fi
+      mv "$repo_dir/SHA256SUMS.tmp" "$repo_dir/SHA256SUMS" \
+        || { echo "FAIL: could not update SHA256SUMS" >&2; exit 1; }
     fi
-    sha256sum "$rel_bin" >> "$repo_dir/SHA256SUMS"
+    sha256sum "$rel_bin" >> "$repo_dir/SHA256SUMS" \
+      || { echo "FAIL: could not append checksum to SHA256SUMS" >&2; exit 1; }
     echo "  wrote $rel_bin"
     echo "  checksum appended to SHA256SUMS (commit it with the release)"
   fi

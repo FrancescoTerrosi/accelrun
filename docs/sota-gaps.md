@@ -9,7 +9,7 @@ named explicitly — the *boundary* of that work is the contribution.
 ## Gap 1 — no vendor-neutral accelerator resource class in OCI/CDI
 
 **WERE and ARE: open, without qualification.** The normative evidence is
-the CDI specification itself (v1.1.0, current main) [1]: the `kind` field
+the CDI specification itself (v1.2.0, current main) [1]: the `kind` field
 "specifies a label which uniquely identifies the device **vendor**",
 required to be DNS-subdomain-prefixed (`nvidia.com/gpu`,
 `vendor.com/foo`). CDI's stated design principle is "vendor independence:
@@ -123,7 +123,7 @@ the one accelrun composes today — remains the unclaimed territory.
 
 ## Sources (accessed 2026-11-05)
 
-[1] CDI Specification v1.1.0 — github.com/cncf-tags/container-device-interface/blob/main/SPEC.md
+[1] CDI Specification v1.2.0 — github.com/cncf-tags/container-device-interface/blob/main/SPEC.md
 [2] NVIDIA Container Toolkit, CDI Support — docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html
 [3] nvidia-ctk README — github.com/NVIDIA/nvidia-container-toolkit/blob/main/cmd/nvidia-ctk/README.md
 [4] Docker Docs, CDI — docs.docker.com/build/building/cdi/

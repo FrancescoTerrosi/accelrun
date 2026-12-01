@@ -16,7 +16,7 @@ first non-NVIDIA, non-CPU **custom-accelerator** verification of accelrun.
 | Current claim | Current evidence | The hole a reviewer sees |
 |---|---|---|
 | "Register custom accelerators without recompiling" | 77 LOC (`src/probe/custom.rs`) + example TOML | never validated against real exotic hardware |
-| `unified_with_host` → cgroup v2 `memory.max` **enforcement** | code paths (`src/sys.rs`, `cdi.rs`, docker `--memory`) | the enforce side has **never been exercised on any accelerator host**: the only verified backend (NVIDIA) is hint-only (`unified=false`), and every recorded cgroup write failed (no root) |
+| `unified_with_host` → cgroup v2 `memory.max` **enforcement** | `src/oci.rs` (`docker --memory`) | the enforce side has **never been exercised on any accelerator host**: the only verified backend (NVIDIA) is hint-only (`unified=false`), and every recorded cgroup write failed (no root) |
 | Vendor-neutral resource class (`sota-gaps.md` Gap 1) | document analysis | no demonstration with a non-NVIDIA accelerator |
 
 Why Gemmini specifically:

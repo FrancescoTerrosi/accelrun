@@ -1,6 +1,6 @@
 # CDI attach hint — plan
 
-> **Status: implemented (2026-11).** `cargo test` 11/11 and
+> **Status: implemented (2026-11).** `cargo test` 12/12 and
 > `cargo build --release` pass; `--cdi --dry-run` is side-effect-free; the
 > non-root `--cdi` path errors cleanly. Only step 4 (sudo install + sidecar
 > write on a writable daemon dir) remains to be exercised on a root-capable
@@ -74,7 +74,7 @@ Two gaps to close in `clean.sh` for completeness:
 - **Not** putting `mounts` into the CDI spec (the deeper end-state).
 - **Not** making `--cdi` a working compute-attach path.
 - **Not** auto-reloading the daemon on install or removal.
-- **Not** changing the spec's `kind`, `cdiVersion`, or the direct-mode argv.
+- **Not** changing the spec's `kind` or the direct-mode argv.
 
 ## 5. Verification (each step must pass once in its life)
 

@@ -15,7 +15,8 @@ Inventory (what the project leaves behind, and where):
   repo        target/, ./accelrun, ./accelrun-v* (local convenience/release
               binaries), SHA256SUMS, tests/__pycache__/         [in this clone]
   containers  every container accelrun launched — matched by the ACCEL_*
-              env contract or the accelrun image, NOT by name guessing;
+              env contract (direct mode), the CDI DeviceRequest
+              (--cdi mode), or the accelrun image, NOT by name guessing;
               catches `-d`/`--restart` leftovers (docker drops --rm for
               those) and the `ar` helper container from the quickstart
   networks    `accel` (README recipe) + user-created networks of accelrun
@@ -159,7 +160,7 @@ else
 fi
 
 if [ -f "$repo_dir/SHA256SUMS" ]; then
-  try_item "remove SHA256SUMS (release checksums — regenerate via build.sh --release)" \
+  try_item "remove SHA256SUMS (release checksums — restore with git checkout SHA256SUMS, or regenerate via build.sh --release)" \
     rm -f -- "$repo_dir/SHA256SUMS"
 else
   echo "  SHA256SUMS — ok"
@@ -200,10 +201,13 @@ else
       [ -n "$cid" ] || continue
       envs="$(docker inspect "$cid" --format '{{range .Config.Env}}{{.}};{{end}}' 2>/dev/null)" || continue
       img="$(docker inspect "$cid" --format '{{.Config.Image}}' 2>/dev/null)"
-      # Evidence, not assumptions: the ACCEL_* contract reaches Container Env
-      # in BOTH modes (direct: -e; cdi: containerEdits.env applied by docker)
-      # and anything built from the accelrun image is ours (quickstart `ar`).
-      if [[ $envs == *ACCEL_BACKEND=* || $envs == *ACCEL_MEM_BYTES=* || $img == accelrun:* ]]; then
+      reqs="$(docker inspect "$cid" --format '{{range .HostConfig.DeviceRequests}}{{.Driver}} {{range .DeviceIDs}}{{.}} {{end}}{{end}}' 2>/dev/null)"
+      # Evidence, not assumptions. Direct mode puts ACCEL_* in Config.Env
+      # (-e); --cdi mode applies containerEdits.env to the OCI spec, NOT
+      # Config.Env, so CDI-launched containers are matched by their
+      # DeviceRequest instead (Driver=cdi, DeviceID=accel.local/gpu=gpu0).
+      # Anything built from the accelrun image is ours too (quickstart `ar`).
+      if [[ $envs == *ACCEL_BACKEND=* || $envs == *ACCEL_MEM_BYTES=* || $reqs == *"cdi accel.local/gpu=gpu0"* || $img == accelrun:* ]]; then
         containers+=("$cid|$cname|$cstat")
         # collect mounted named volumes + non-default networks for later steps
         for v in $(docker inspect "$cid" --format \
@@ -356,7 +360,7 @@ else
     if $DRY_RUN; then
       echo "      would run: rmdir /sys/fs/cgroup/accelrun (recursively, deepest first)"
     elif ask_yes "remove /sys/fs/cgroup/accelrun ($(ls /sys/fs/cgroup/accelrun | wc -l) entries)"; then
-      find /sys/fs/cgroup/accelrun -mindepth 1 -type d -print0 2>/dev/null | \
+      find /sys/fs/cgroup/accelrun -depth -mindepth 1 -type d -print0 2>/dev/null | \
         while IFS= read -r -d '' d; do rmdir "$d" 2>/dev/null; done
       if rmdir /sys/fs/cgroup/accelrun 2>/dev/null; then
         removed=$((removed + 1))
@@ -374,33 +378,38 @@ else
   if $ALL; then
     echo
     echo "── host filesystem: user-owned artifacts (--all) ──"
-    # custom probes config — real user content, hence --all-gated
-    if [ -e "$HOME/.config/accelrun" ]; then
-      try_item "remove $HOME/.config/accelrun — your probes.toml lives here; re-create from specs/probes.toml.example if needed" \
-        rm -rf -- "$HOME/.config/accelrun"
-    else
-      echo "  $HOME/.config/accelrun — ok"
-    fi
-    # installed binaries on $PATH (this repo's ./accelrun is excluded above);
-    # offered only after verifying the ELF + accelrun string signature
-    prev_ifs="$IFS"; IFS=':'
-    path_dirs=($PATH "$HOME/.local/bin")
-    IFS="$prev_ifs"
-    inst_bins=()
-    for d in ${path_dirs[@]}; do
-      [ -n "$d" ] || continue
-      p="$d/accelrun"; [ -x "$p" ] || continue
-      [ "$(cd "$(dirname "$p")" && pwd)" = "$repo_dir" ] && continue
-      head -c 4 "$p" 2>/dev/null | grep -aq ELF       || continue
-      grep -aq 'ACCEL_' "$p" 2>/dev/null              || continue   # ours indeed
-      inst_bins+=("$p")
-    done
-    if [ ${#inst_bins[@]} -eq 0 ]; then
-      echo "  no installed accelrun binaries outside the repo — ok"
-    else
-      for p in "${inst_bins[@]}"; do
-        try_item "remove installed binary $p (verified as accelrun)" rm -f -- "$p"
+    home="${HOME:-}"
+    if [ -n "$home" ]; then
+      # custom probes config — real user content, hence --all-gated
+      if [ -e "$home/.config/accelrun" ]; then
+        try_item "remove $home/.config/accelrun — your probes.toml lives here; re-create from specs/probes.toml.example if needed" \
+          rm -rf -- "$home/.config/accelrun"
+      else
+        echo "  $home/.config/accelrun — ok"
+      fi
+      # installed binaries on $PATH (this repo's ./accelrun is excluded above);
+      # offered only after verifying the ELF + accelrun string signature
+      prev_ifs="$IFS"; IFS=':'
+      path_dirs=($PATH "$home/.local/bin")
+      IFS="$prev_ifs"
+      inst_bins=()
+      for d in "${path_dirs[@]}"; do
+        [ -n "$d" ] || continue
+        p="$d/accelrun"; [ -x "$p" ] || continue
+        [ "$(cd "$(dirname "$p")" && pwd)" = "$repo_dir" ] && continue
+        head -c 4 "$p" 2>/dev/null | grep -aq ELF       || continue
+        grep -aq 'ACCEL_' "$p" 2>/dev/null              || continue   # ours indeed
+        inst_bins+=("$p")
       done
+      if [ ${#inst_bins[@]} -eq 0 ]; then
+        echo "  no installed accelrun binaries outside the repo — ok"
+      else
+        for p in "${inst_bins[@]}"; do
+          try_item "remove installed binary $p (verified as accelrun)" rm -f -- "$p"
+        done
+      fi
+    else
+      echo "  HOME is not set — skipping user-owned config/binaries"
     fi
     # dev-host linker workaround — referenced by .cargo/config.toml; removing
     # it breaks local `cargo build --release` until glibc dev files are
