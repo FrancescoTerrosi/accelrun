@@ -1,6 +1,8 @@
-//! Apple Metal probe: unified LPDDR on Apple Silicon. Under Docker Desktop the
-//! Linux VM exposes Metal via the paravirtual GPU stack, so we only set env
-//! and let the runtime handle device plumbing.
+//! Apple Metal probe: unified LPDDR on Apple Silicon. Container GPU
+//! passthrough is unsupported on macOS (including Docker Desktop's Linux VM);
+//! Metal has no Linux implementation, so this is a contract-only backend: it
+//! emits `ACCEL_BACKEND=metal` with no device plumbing, and any in-container
+//! compute actually runs on CPU. See docs/sota-gaps.md Gap 2.
 
 use super::*;
 use std::process::Command;

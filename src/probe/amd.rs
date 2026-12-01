@@ -58,6 +58,35 @@ fn amdgpu_cards() -> Vec<PathBuf> {
     out
 }
 
+/// `renderD*` nodes whose backing driver is amdgpu. Filters out render
+/// nodes from other GPUs (i915/nouveau...) on hybrid AMD+Intel hosts.
+fn amdgpu_render_nodes() -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let digits = match name.strip_prefix("renderD") {
+                Some(d) => d,
+                None => continue,
+            };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let driver = std::fs::read_link(e.path().join("device/driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
+            if driver.as_deref() == Some("amdgpu") {
+                let path = format!("/dev/dri/{}", name);
+                if Path::new(&path).exists() {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Integrated/unified heuristic — no single driver flag exists, so two
 /// signals (checked in this order):
 /// 1. PCI class `0x0380xx` ("Display controller, other") is used only by
@@ -98,16 +127,18 @@ impl Probe for AmdProbe {
         if !Path::new("/dev/kfd").exists() {
             return None;
         }
-        // Every renderD node is passed (whole-host passthrough, same
+        // Pass every amdgpu renderD node (whole-host passthrough, same
         // philosophy as NVIDIA's all numbered nodes); kfd is shared by all
         // GPUs and always included.
         let mut devices = vec!["/dev/kfd".to_string()];
-        devices.extend(glob_dev("/dev/dri/renderD*"));
+        devices.extend(amdgpu_render_nodes());
 
         // Best card by memory size (vram + gtt), sysfs-first.
         // (vram, gtt, pci class, product name)
         let mut best: Option<(u64, u64, Option<u32>, String)> = None;
+        let mut amdgpu_card_seen = false;
         for dev in amdgpu_cards() {
+            amdgpu_card_seen = true;
             let vram = read_u64(&dev.join("mem_info_vram_total")).unwrap_or(0);
             let gtt = read_u64(&dev.join("mem_info_gtt_total")).unwrap_or(0);
             if vram == 0 && gtt == 0 {
@@ -122,9 +153,13 @@ impl Probe for AmdProbe {
             }
         }
 
+        // Track "card present" separately from "memory readable": a card
+        // with unreadable sysfs memory should still fall back to rocm-smi.
         let (vram, gtt, pci_class, product) = match best {
             Some(b) => b,
-            None => (0, 0, None, String::new()),
+            None if amdgpu_card_seen => (0, 0, None, String::new()),
+            // /dev/kfd without any amdgpu card is not a usable accelerator.
+            None => return None,
         };
         let unified = is_unified(pci_class, if vram > 0 { Some(vram) } else { None });
         // Unified (APU): GTT — the system-RAM pool the GPU actually

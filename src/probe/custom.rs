@@ -12,12 +12,27 @@ struct CustomProbe {
     unified: bool,
 }
 
+/// Strip a trailing TOML comment: the first `#` outside a double-quoted
+/// value ends the line. The subset only has simple values (quoted strings,
+/// numbers, bools), so quote tracking is enough.
+fn strip_inline_comment(line: &str) -> &str {
+    let mut in_quote = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            '#' if !in_quote => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
 /// Tiny TOML-subset parser: handles [[probe]] tables with id/device_glob/mem_gib/unified.
 fn parse_probes(text: &str) -> Vec<CustomProbe> {
     let mut out = vec![];
     let mut cur: Option<CustomProbe> = None;
     for raw in text.lines() {
-        let line = raw.trim();
+        let line = strip_inline_comment(raw.trim());
         if line == "[[probe]]" {
             if let Some(p) = cur.take() {
                 out.push(p);
@@ -69,13 +84,20 @@ impl CustomProbes {
         parse_probes(&text)
             .into_iter()
             .filter_map(|p| {
-                let nodes = glob_dev(&p.device_glob);
+                let id = p.id.trim().to_string();
+                let device_glob = p.device_glob.trim().to_string();
+                // Skip blank/garbage entries (S1/S14): a 0-byte or nameless
+                // probe must not outrank CPU in selection.
+                if id.is_empty() || device_glob.is_empty() || p.mem_gib == 0 {
+                    return None;
+                }
+                let nodes = glob_dev(&device_glob);
                 if nodes.is_empty() {
                     return None;
                 }
                 Some(Accelerator {
                     backend: Backend::Custom,
-                    name: p.id.clone(),
+                    name: id,
                     mem_total: p.mem_gib * 1024 * 1024 * 1024,
                     mem_bandwidth_gbps: 500.0,
                     devices: nodes,
@@ -123,5 +145,22 @@ unified = true
         assert_eq!(ps[1].id, "cxl-pool");
         assert_eq!(ps[1].mem_gib, 64);
         assert!(ps[1].unified);
+    }
+
+    #[test]
+    fn parse_inline_comments() {
+        let text = r#"
+[[probe]]
+id = "inline" # note
+device_glob = "/dev/nvidia[0-9]*"   # trailing comment
+mem_gib = 16 # note
+unified = true # note
+"#;
+        let ps = parse_probes(text);
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].id, "inline");
+        assert_eq!(ps[0].device_glob, "/dev/nvidia[0-9]*");
+        assert_eq!(ps[0].mem_gib, 16);
+        assert!(ps[0].unified);
     }
 }

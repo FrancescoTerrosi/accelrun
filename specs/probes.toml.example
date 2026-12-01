@@ -1,5 +1,5 @@
-// Example probes.toml — drop in ~/.config/accelrun/probes.toml
-// Each entry registers a custom accelerator without recompiling accelrun.
+# Example probes.toml — drop in ~/.config/accelrun/probes.toml
+# Each entry registers a custom accelerator without recompiling accelrun.
 
 [[probe]]
 id = "tenstorrent"
